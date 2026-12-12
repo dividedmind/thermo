@@ -322,9 +322,10 @@ async function persist(rows, cur) {
   await idbDone(tx);
 }
 
-// pull everything new from the server; returns the number of rows received
+// pull everything new from the server; returns the ids of the sensors that rows were received for
 async function sync() {
   let total = 0;
+  const sensorIds = new Set();
   // the first page re-reads a little before the cursor; later pages follow the server's cursor exactly
   let q = cursor ? { r: cursor[0] - SYNC_OVERLAP, s: "", t: -1 } : {};
   for (;;) {
@@ -336,7 +337,8 @@ async function sync() {
     if (!cursor || body.cursor[0] > cursor[0] || (body.cursor[0] === cursor[0] && body.rows.length)) cursor = body.cursor;
     await persist(body.rows, cursor);
     total += body.rows.length;
-    if (!body.more) return total;
+    for (const [id] of body.rows) sensorIds.add(id);
+    if (!body.more) return sensorIds;
     q = { r: body.cursor[0], s: body.cursor[1], t: body.cursor[2] };
     statusEl.textContent = `syncing… ${total} rows`;
   }
@@ -480,13 +482,14 @@ function refresh() {
   setOverview();
 }
 
+// returns the ids of the sensors that new rows arrived for
 async function syncAndShow() {
   statusEl.textContent = "syncing…";
-  const n = await sync();
-  if (n || chart) refresh();
+  const sensorIds = await sync();
+  if (sensorIds.size || chart) refresh();
   else render();
-  if (!chart) return;
-  if (!loaded?.step) statusEl.textContent = "";
+  if (chart && !loaded?.step) statusEl.textContent = "";
+  return sensorIds;
 }
 
 async function init() {
@@ -505,13 +508,15 @@ async function init() {
 
 const REFRESH_MS = 3 * 60 * 1000; // the thermostats report every ~180 s
 
+// Sensor metadata is fetched when the page loads, and again only if readings arrive for a sensor
+// the page doesn't know. A renamed or recolored sensor shows up on the next reload.
 setInterval(async () => {
   try {
-    const fresh = await fetchSensors();
-    const changed = JSON.stringify(fresh.sensors) !== JSON.stringify(meta.sensors);
-    setSensors(fresh);
-    if (changed) chart = (chart?.dispose(), null); // new sensor, name or color: rebuild the chart
-    await syncAndShow();
+    const sensorIds = await syncAndShow();
+    if ([...sensorIds].some((id) => !meta.sensors.some((s) => s.id === id))) {
+      setSensors(await fetchSensors());
+      render(); // rebuilds the chart with the new sensor
+    }
   } catch (err) {
     statusEl.textContent = `refresh failed: ${err.message}`;
   }
