@@ -90,6 +90,11 @@ async function push(req: Request, env: Env): Promise<Response> {
     items.push(p);
   }
 
+  return json({ stored: await storeReadings(env, items) });
+}
+
+/** Stores thermostat readings, creating thermostats on first sight. Returns the number of rows written. */
+async function storeReadings(env: Env, readings: Push[]): Promise<number> {
   const newSensor = env.DB.prepare(
     "INSERT INTO sensor (id, kind) VALUES (?1, 'thermostat') ON CONFLICT DO NOTHING",
   );
@@ -99,13 +104,12 @@ async function push(req: Request, env: Env): Promise<Response> {
      SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM sensor WHERE id = ?1 AND kind = 'thermostat')`,
   );
   const res = await env.DB.batch(
-    items.flatMap((p) => [
+    readings.flatMap((p) => [
       newSensor.bind(p.id),
       insert.bind(p.id, p.ts, p.current, p.set, p.heating),
     ]),
   );
-  const stored = res.filter((_, i) => i % 2 === 1).reduce((n, r) => n + r.meta.changes, 0);
-  return json({ stored });
+  return res.filter((_, i) => i % 2 === 1).reduce((n, r) => n + r.meta.changes, 0);
 }
 
 // ---------- read ----------
