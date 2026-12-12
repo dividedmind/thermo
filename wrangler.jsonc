@@ -13,8 +13,9 @@
   ],
   "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
-    // a thermostat line breaks when readings are further apart than this (seconds)
-    "GAP_SECONDS": "1200"
+    // a thermostat line breaks when readings are further apart than this (seconds);
+    // the valves report every ~180 s, so 600 is three missed reports
+    "GAP_SECONDS": "600"
   }
   // secrets (`wrangler secret put NAME`; locally in .dev.vars):
   //   PUSH_TOKEN           bearer token for POST /api/readings

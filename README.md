@@ -27,8 +27,9 @@ Content-Type: application/json
 - `ts` (optional): unix seconds. It defaults to the time the server receives the push and may be at most 30 days old.
 - At most 100 items per request. Response: `{"stored": n}`. A repeated `(id, ts)` overwrites the earlier reading.
 
-Push about every 5 minutes. A thermostat's line breaks when readings are more than
-`GAP_SECONDS` apart (default 1200 = 4 missed pushes), so adjust it if you push less often.
+Push each thermostat report once, as it happens: the Meross MTS100 valves report every ~180 s.
+A thermostat's line breaks when readings are more than `GAP_SECONDS` apart (default 600 = 3 missed
+reports), so raise it for thermostats that report less often.
 
 ## Reading
 

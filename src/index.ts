@@ -114,7 +114,7 @@ type SensorRow = { id: string; kind: string; name: string | null; color: string 
 
 async function sensors(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare("SELECT id, kind, name, color FROM sensor ORDER BY kind DESC, id").all<SensorRow>();
-  const gap = Number(env.GAP_SECONDS) || 1200;
+  const gap = Number(env.GAP_SECONDS) || 600;
   return json(
     { sensors: results.map((s) => ({ ...s, gap: s.kind === "weather" ? WEATHER_GAP : gap })) },
     200,

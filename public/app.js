@@ -503,6 +503,8 @@ async function init() {
   await syncAndShow().catch((err) => (statusEl.textContent = `sync failed: ${err.message}`));
 }
 
+const REFRESH_MS = 3 * 60 * 1000; // the thermostats report every ~180 s
+
 setInterval(async () => {
   try {
     const fresh = await fetchSensors();
@@ -513,7 +515,7 @@ setInterval(async () => {
   } catch (err) {
     statusEl.textContent = `refresh failed: ${err.message}`;
   }
-}, 5 * 60 * 1000);
+}, REFRESH_MS);
 
 document.querySelectorAll("header button").forEach((b) =>
   b.addEventListener("click", () => chart && zoomTo(b.dataset.span === "all" ? "all" : Number(b.dataset.span))),
