@@ -1,10 +1,12 @@
 # thermo
 
-Logs indoor thermostat readings (pushed over HTTP) and the outside temperature (polled from
+Logs indoor thermostat readings (pushed over HTTP, or read from Meross thermostats through the Meross
+cloud) and the outside temperature (polled from
 [Open-Meteo](https://open-meteo.com/)) into SQLite (Cloudflare D1), and shows them on a pan/zoom
 time chart.
 
-- `src/index.ts`: Cloudflare Worker with the push API, the read API and a 15-minute cron that polls the weather
+- `src/index.ts`: Cloudflare Worker with the push API, the read API, and crons that poll the weather and the Meross thermostats
+- `src/meross.ts`, `src/mqtt.ts`: reading Meross thermostats through the Meross cloud's MQTT broker
 - `public/`: the chart page (ECharts from jsDelivr)
 - `migrations/`: D1 schema
 
@@ -30,6 +32,30 @@ Content-Type: application/json
 Push each thermostat report once, as it happens: the Meross MTS100 valves report every ~180 s.
 A thermostat's line breaks when readings are more than `GAP_SECONDS` apart (default 600 = 3 missed
 reports), so raise it for thermostats that report less often.
+
+## Meross thermostats
+
+With the four `MEROSS_*` secrets set, the Worker reads Meross MTS100 valves behind an MSH300 hub
+itself, every 2 minutes, through the Meross cloud. No machine at home is needed. Each valve
+report is stored once, timestamped with the valve's own report time. The valves report every
+~180 s, so polling every 2 minutes never misses one. A valve that is offline (or not yet back after
+a hub restart) is skipped, which leaves a gap in its line.
+
+| secret | value |
+|--------|-------|
+| `MEROSS_USER_ID` | the account's `userid` |
+| `MEROSS_KEY` | the account's `key`: it controls every device on the account, so treat it like the password |
+| `MEROSS_BROKER` | the MQTT broker, the account's `mqttDomain` (e.g. `mqtt-eu-4.meross.com`) |
+| `MEROSS_HUB` | the hub's uuid |
+
+The first three come from a Meross login (meross-experiment's `meross_cloud.py login` stores them,
+then `meross_cloud.py logout` drops the token, which isn't needed). The key doesn't change, so this
+needs no further logins. The hub's uuid is in `meross_cloud.py devices`, or in the hub's local
+`Appliance.System.All` (`hardware.uuid`).
+
+Thermostat ids are the valves' subdevice ids (e.g. `0100A83A`), the same ids meross-experiment's
+`meross_pusher.py` pushes. Both can run at once while switching over: they store the same
+`(id, ts)` rows.
 
 ## Reading
 
@@ -59,6 +85,10 @@ npm run migrate:remote                 # also after pulling changes that add mig
 npx wrangler secret put PUSH_TOKEN     # e.g. `openssl rand -hex 32`
 npx wrangler secret put LATITUDE       # outside-temperature location, kept out of the repo
 npx wrangler secret put LONGITUDE
+npx wrangler secret put MEROSS_USER_ID # optional, all four: see "Meross thermostats"
+npx wrangler secret put MEROSS_KEY
+npx wrangler secret put MEROSS_BROKER
+npx wrangler secret put MEROSS_HUB
 ```
 
 `wrangler.jsonc` has no `database_id`. Wrangler finds the database by name, and deploys reuse the one bound to the Worker.
@@ -70,6 +100,8 @@ printf 'PUSH_TOKEN=devtoken\nLATITUDE=52.23\nLONGITUDE=21.01\n' > .dev.vars
 npm run migrate:local
 npx wrangler dev --test-scheduled
 curl 'localhost:8787/__scheduled?cron=*/15+*+*+*+*'   # trigger a weather poll
+curl 'localhost:8787/__scheduled?cron=*/2+*+*+*+*'    # trigger a Meross poll (MEROSS_* in .dev.vars)
+npm test                                              # unit tests, in the Workers runtime
 ```
 
 ## Export

@@ -7,12 +7,15 @@
     "deploy": "wrangler deploy",
     "migrate:local": "wrangler d1 migrations apply thermo --local",
     "migrate:remote": "wrangler d1 migrations apply thermo --remote",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
     "@cloudflare/workers-types": "^5.20261208.1",
     "echarts": "^6.1.0",
     "typescript": "^5.9.0",
+    "vitest": "^4.1.12",
     "wrangler": "^4.172.1"
   }
 }

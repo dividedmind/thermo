@@ -1,3 +1,5 @@
+import { readThermostats, type MerossConfig } from "./meross";
+
 interface Env {
   DB: D1Database;
   PUSH_TOKEN: string;
@@ -5,7 +7,16 @@ interface Env {
   LONGITUDE: string;
   GAP_SECONDS: string;
   OPEN_METEO_URL?: string; // override for local testing
+  // Meross thermostats, read through the Meross cloud (all four, or none to rely on pushes)
+  MEROSS_USER_ID?: string;
+  MEROSS_KEY?: string;
+  MEROSS_BROKER?: string;
+  MEROSS_HUB?: string;
 }
+
+// must match "triggers.crons" in wrangler.jsonc
+const WEATHER_CRON = "*/15 * * * *";
+const THERMOSTAT_CRON = "*/2 * * * *"; // faster than the valves' ~180 s reports, so none is missed
 
 const WEATHER_ID = "outside";
 const WEATHER_GAP = 3600; // Open-Meteo "current" updates every 15 min
@@ -29,8 +40,10 @@ export default {
     }
   },
 
-  async scheduled(_ctrl, env, ctx): Promise<void> {
-    ctx.waitUntil(pollWeather(env));
+  async scheduled(ctrl, env, ctx): Promise<void> {
+    if (ctrl.cron === WEATHER_CRON) ctx.waitUntil(pollWeather(env));
+    else if (ctrl.cron === THERMOSTAT_CRON) ctx.waitUntil(pollThermostats(env));
+    else console.error(`no job for cron "${ctrl.cron}"`);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -93,14 +106,18 @@ async function push(req: Request, env: Env): Promise<Response> {
   return json({ stored: await storeReadings(env, items) });
 }
 
-/** Stores thermostat readings, creating thermostats on first sight. Returns the number of rows written. */
-async function storeReadings(env: Env, readings: Push[]): Promise<number> {
+/**
+ * Stores thermostat readings, creating thermostats on first sight. Returns the number of rows written.
+ * A reading with the same (id, ts) as a stored one replaces it, or with `overwrite: false` is skipped.
+ */
+async function storeReadings(env: Env, readings: Push[], { overwrite = true } = {}): Promise<number> {
+  if (readings.length === 0) return 0; // D1 rejects an empty batch
   const newSensor = env.DB.prepare(
     "INSERT INTO sensor (id, kind) VALUES (?1, 'thermostat') ON CONFLICT DO NOTHING",
   );
   // the EXISTS guard keeps pushes from writing into a non-thermostat sensor (e.g. "outside")
   const insert = env.DB.prepare(
-    `INSERT OR REPLACE INTO reading (sensor_id, ts, current, setpoint, heating)
+    `INSERT OR ${overwrite ? "REPLACE" : "IGNORE"} INTO reading (sensor_id, ts, current, setpoint, heating)
      SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM sensor WHERE id = ?1 AND kind = 'thermostat')`,
   );
   const res = await env.DB.batch(
@@ -151,6 +168,29 @@ async function sync(url: URL, env: Env): Promise<Response> {
     200,
     { "Cache-Control": "no-store" },
   );
+}
+
+// ---------- Meross thermostats ----------
+
+async function pollThermostats(env: Env): Promise<void> {
+  const config = merossConfig(env);
+  if (!config) return;
+  const readings = await readThermostats(config);
+  // Each poll sees the latest report again until the valve sends a new one. Skip such repeats
+  // rather than overwrite them: rewriting a row bumps its received_at, so clients would download it again.
+  await storeReadings(
+    env,
+    readings.map((r) => ({ ...r, heating: r.heating === null ? null : Number(r.heating) })),
+    { overwrite: false },
+  );
+}
+
+function merossConfig(env: Env): MerossConfig | null {
+  const { MEROSS_USER_ID: userId, MEROSS_KEY: key, MEROSS_BROKER: broker, MEROSS_HUB: hubUuid } = env;
+  if (!userId && !key && !broker && !hubUuid) return null;
+  if (!userId || !key || !broker || !hubUuid)
+    throw new Error("Meross: set all of MEROSS_USER_ID, MEROSS_KEY, MEROSS_BROKER and MEROSS_HUB, or none");
+  return { userId, key, broker, hubUuid };
 }
 
 // ---------- weather ----------

@@ -11,7 +11,8 @@
       "database_name": "thermo"
     }
   ],
-  "triggers": { "crons": ["*/15 * * * *"] },
+  // weather, and Meross thermostats; src/index.ts dispatches on these exact strings
+  "triggers": { "crons": ["*/15 * * * *", "*/2 * * * *"] },
   "vars": {
     // a thermostat line breaks when readings are further apart than this (seconds);
     // the valves report every ~180 s, so 600 is three missed reports
@@ -20,4 +21,6 @@
   // secrets (`wrangler secret put NAME`; locally in .dev.vars):
   //   PUSH_TOKEN           bearer token for POST /api/readings
   //   LATITUDE, LONGITUDE  location for the outside temperature (kept out of the repo)
+  //   MEROSS_USER_ID, MEROSS_KEY, MEROSS_BROKER, MEROSS_HUB
+  //                        optional: read Meross thermostats through the Meross cloud (see README)
 }
