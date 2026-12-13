@@ -64,6 +64,143 @@ function laneData(rows, lane, gap, step) {
   return out;
 }
 
+// ---------- de-quantizing ----------
+//
+// The thermostats report in steps of 0.5 °C. A reading of 20 means "somewhere in [19.75, 20.25]", not
+// "exactly 20", so a temperature sitting near a bucket edge makes the raw line bounce between two values.
+// Instead of the reported values we draw the taut string: the shortest line that passes through every
+// reading's bucket. It
+// - keeps every reading in its bucket, so the drawn value rounds to the reported one;
+// - is straight wherever the buckets allow, and bends only where a bucket edge forces it to;
+// - draws readings that flicker between two values (20, 20.5, 20, 20.5, …) as a flat line on the edge
+//   the two buckets share (20.25);
+// - runs steadily down (or up) through a staircase of levels, never the wrong way, since any detour
+//   would make it longer;
+// - needs no tuning, and takes linear time, so it is computed once for the whole history.
+// (Smoother curves were tried and rejected: with 3-minute readings the buckets force sharp bends at
+// sudden changes, and every smooth curve through the buckets traded those for flat plateaus or
+// overshoots.)
+//
+// Only thermostats are de-quantized. The outside temperature is a weather model's, reported to 0.1 °C,
+// and is drawn as reported.
+
+// candidate step sizes, coarsest first
+const QUANTA = [1, 0.5, 0.25, 0.2, 0.1];
+
+// The step size a sensor reports in: the coarsest candidate that every reading is a multiple of.
+// 0 (draw as reported) if there are too few readings to tell, or none fits.
+function quantum(rows) {
+  const values = rows.map((r) => r[1]).filter((v) => v != null);
+  if (values.length < 20) return 0;
+  const isMultiple = (v, q) => Math.abs(v / q - Math.round(v / q)) < 1e-6;
+  return QUANTA.find((q) => values.every((v) => isMultiple(v, q))) ?? 0;
+}
+
+// Points are [t, y] pairs.
+const slope = (a, b) => (b[1] - a[1]) / (b[0] - a[0]);
+
+// Shortest path through the vertical windows lo[i] ≤ y ≤ hi[i] at times t[i] (strictly increasing).
+// Returns the path's value at each t[i].
+//
+// This is the "funnel" algorithm for a shortest path in a corridor. The path found so far ends at
+// the apex. From there, two chains of window ends are kept:
+// - ceil: tops of windows. The path can only bend upwards (∨) around a top, so these slopes rise.
+// - floor: bottoms of windows. The path can only bend downwards (∧) around a bottom, so these slopes fall.
+// A new top that is below the floor chain (as seen from the apex) means the path has to bend down around
+// the floor points in the way: they become fixed and the apex moves past them. A new bottom above the ceil
+// chain is the mirror case.
+//
+// The two ends are left free. A curve with free ends that minimizes length (or any convex function of
+// its slope) runs flat at each end, until it first touches a window edge. That is done here with two
+// fixed extra points FAR outside each end, so the end segments are flat to within (bucket width) ×
+// (distance to the first contact) / FAR, which is negligible.
+function tautString(t, lo, hi) {
+  const n = t.length;
+  if (n === 1) return [(lo[0] + hi[0]) / 2];
+
+  const FAR = 1e9; // seconds
+  const first = (lo[0] + hi[0]) / 2, last = (lo[n - 1] + hi[n - 1]) / 2;
+  const T = [t[0] - FAR, ...t, t[n - 1] + FAR];
+  const LO = [first, ...lo, last];
+  const HI = [first, ...hi, last];
+
+  const path = [[T[0], LO[0]]];
+  let apex = path[0];
+  let ceil = [], floor = [];
+
+  // Add point p to the end of a chain, first dropping the points it makes unnecessary.
+  // keeps(slopeToP, slopeToLast) says whether the chain's last point still makes a bend.
+  const extend = (chain, p, keeps) => {
+    while (chain.length) {
+      const before = chain.length > 1 ? chain[chain.length - 2] : apex;
+      if (keeps(slope(before, p), slope(before, chain[chain.length - 1]))) break;
+      chain.pop();
+    }
+    chain.push(p);
+  };
+
+  for (let i = 1; i < T.length; i++) {
+    const top = [T[i], HI[i]], bottom = [T[i], LO[i]];
+
+    if (floor.length && slope(apex, top) <= slope(apex, floor[0])) {
+      // the top is under the floor chain: the path goes over those floor points, which become fixed
+      while (floor.length && slope(apex, top) <= slope(apex, floor[0])) path.push((apex = floor.shift()));
+      ceil = [top];
+    } else {
+      extend(ceil, top, (toP, toLast) => toP > toLast);
+    }
+
+    if (ceil.length && slope(apex, bottom) >= slope(apex, ceil[0])) {
+      // the bottom is over the ceil chain: the path goes under those ceil points, which become fixed
+      while (ceil.length && slope(apex, bottom) >= slope(apex, ceil[0])) path.push((apex = ceil.shift()));
+      floor = [bottom];
+    } else {
+      extend(floor, bottom, (toP, toLast) => toP < toLast);
+    }
+  }
+  // The last window is a single point, so both chains end at it, and the rest of the path is straight.
+  path.push([T[T.length - 1], LO[LO.length - 1]]);
+
+  // Read the path's value off at each reading.
+  const out = new Array(n);
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    while (path[k + 1][0] < t[i]) k++;
+    const y = path[k][1] + slope(path[k], path[k + 1]) * (t[i] - path[k][0]);
+    out[i] = Math.min(hi[i], Math.max(lo[i], y)); // only rounding error can put it outside
+  }
+  return out;
+}
+
+// Raw rows [[ts, current, set, heating]] → [[ts, fitted, set, heating, reported]], with `current`
+// fitted by the taut string through buckets of width q. Each stretch of readings that the chart draws
+// as one line (split at gaps longer than `gap` and at missing values) is fitted on its own.
+// With q = 0 the values are kept as reported.
+function dequantize(rows, q, gap) {
+  const out = rows.map((r) => [r[0], r[1], r[2], r[3], r[1]]);
+  if (!q) return out;
+
+  const fitStretch = (from, to) => {
+    if (to <= from) return;
+    const t = [], lo = [], hi = [];
+    for (let i = from; i < to; i++) {
+      t.push(out[i][0]);
+      lo.push(out[i][4] - q / 2);
+      hi.push(out[i][4] + q / 2);
+    }
+    tautString(t, lo, hi).forEach((y, j) => (out[from + j][1] = y));
+  };
+
+  let start = 0;
+  for (let i = 0; i <= out.length; i++) {
+    const breaks = i === out.length || out[i][4] == null || (i > 0 && out[i][0] - out[i - 1][0] > gap);
+    if (!breaks) continue;
+    fitStretch(start, i);
+    start = out[i]?.[4] == null ? i + 1 : i; // a missing value belongs to neither stretch
+  }
+  return out;
+}
+
 // ---------- chart ----------
 
 function buildOption() {
@@ -197,6 +334,8 @@ function tooltip(params) {
     let v = "offline";
     if (r) {
       v = fmtT(r[1]);
+      // raw rows carry the value as reported after the fitted one (see dequantize)
+      if (r[4] != null && fmtT(r[4]) !== v) v += ` <span style="opacity:.7">(reported ${fmtT(r[4])})</span>`;
       if (s.kind === "thermostat") {
         v += ` · set ${fmtT(r[2])}`;
         if (r[3] != null) v += step ? ` · heating ${Math.round(r[3] * 100)}%` : r[3] ? " · heating" : "";
@@ -366,12 +505,19 @@ function extent() {
   return lo === Infinity ? null : [lo, hi];
 }
 
-// rows for a sensor at a resolution: raw, or bucket averages [[bucketStart, current, set, heatingShare]]
+// A sensor's whole history at a resolution:
+// - step 0: the readings, de-quantized [[ts, fitted, set, heating, reported]] (see dequantize)
+// - otherwise bucket averages of those [[bucketStart, current, set, heatingShare]]. Averaging the fitted
+//   values rather than the reported ones keeps the dithering out of the averages too.
 function rowsAt(id, step) {
-  const src = raw[id] || [];
-  if (step === 0) return src;
   const key = `${id}|${step}`;
   if (aggMemo.has(key)) return aggMemo.get(key);
+  if (step === 0) {
+    const fitted = dequantize(raw[id] || [], quantumOf(id), sensorGap(id));
+    aggMemo.set(key, fitted);
+    return fitted;
+  }
+  const src = rowsAt(id, 0);
   const out = [];
   let b = null, n = [0, 0, 0], sum = [0, 0, 0];
   const flush = () => b !== null && out.push([b, ...sum.map((x, i) => (n[i] ? x / n[i] : null))]);
@@ -388,6 +534,17 @@ function rowsAt(id, step) {
   flush();
   aggMemo.set(key, out);
   return out;
+}
+
+// the gap past which a sensor's raw line breaks
+const sensorGap = (id) => gapFor(meta.sensors.find((s) => s.id === id) || { gap: Infinity }, 0);
+
+// a thermostat's step size (see quantum), worked out once per change of data; 0 for other sensors
+function quantumOf(id) {
+  const key = `${id}|q`;
+  const isThermostat = meta.sensors.some((s) => s.id === id && s.kind === "thermostat");
+  if (!aggMemo.has(key)) aggMemo.set(key, isThermostat ? quantum(raw[id] || []) : 0);
+  return aggMemo.get(key);
 }
 
 const slice = (rows, from, to) => rows.slice(lowerBound(rows, from), lowerBound(rows, to + 1));

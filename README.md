@@ -66,6 +66,14 @@ Thermostat ids are the valves' subdevice ids (e.g. `0100A83A`), the same ids mer
 Every row has a `received_at` (when the server stored it; manual inserts and `UPDATE`s set it too).
 The page keeps a copy of all readings in IndexedDB and on each visit and refresh asks only for rows
 stored since its last sync (re-reading a 2-minute overlap). It does all bucketing for zoomed-out views itself.
+
+Thermostat readings, which come in 0.5 °C steps, are drawn de-quantized: a reading of 20 is taken to mean
+"somewhere in 19.75–20.25", and the line is the shortest one that passes through every reading's bucket
+(the "taut string"). A temperature near a bucket edge no longer bounces between two values, every drawn
+value still rounds to the reported one, and a staircase of levels is drawn as a steady slope.
+The step is detected from the data: the coarsest of 1, 0.5, 0.25, 0.2 and 0.1 that every reading is a
+multiple of. The tooltip shows the reported value next to the drawn one. The outside temperature is drawn
+as reported.
 Deleted rows don't propagate: after deleting data, open the page once with `?resync` to download everything again.
 
 Display names and colors:
