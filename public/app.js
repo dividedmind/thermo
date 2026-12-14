@@ -14,6 +14,12 @@ const OVERVIEW_ID = "outside"; // sensor drawn as the sparkline in the pan slide
 const OVERVIEW_BUCKETS = 400;
 const overview = { data: [], step: 0 };
 
+// How thermostat readings are drawn: "smooth" (de-quantized, see dequantize), "raw" (as reported), or
+// "both" (de-quantized, with the reported values under it as a thin step line while readings are shown
+// one by one). Kept in localStorage.
+const SMOOTHING_MODES = ["smooth", "raw", "both"];
+let smoothing = SMOOTHING_MODES.includes(localStorage.getItem("smoothing")) ? localStorage.getItem("smoothing") : "smooth";
+
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 function theme() {
@@ -227,6 +233,12 @@ function buildOption() {
     });
     if (s.kind !== "thermostat") continue;
     series.push({
+      // the readings as reported, under the de-quantized line (smoothing "both", raw resolution only)
+      id: `r:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, step: "middle",
+      showSymbol: false, connectNulls: false, silent: true, z: 1,
+      lineStyle: { width: 1, color, opacity: 0.55 }, itemStyle: { color }, emphasis: { disabled: true }, data: [],
+    });
+    series.push({
       id: `s:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, step: "end",
       showSymbol: false, connectNulls: false,
       lineStyle: { width: 1.5, type: "dashed", color }, itemStyle: { color }, emphasis: { disabled: true }, data: [],
@@ -353,6 +365,7 @@ function applyData() {
     const gap = gapFor(s, L.step);
     updates.push({ id: `s:${s.id}`, data: lineData(L.data, 2, gap) });
     updates.push({ id: `h:${s.id}`, data: laneData(L.data, lane, gap, L.step) });
+    updates.push({ id: `r:${s.id}`, data: showReported(L) ? lineData(L.data, 4, gap) : [] });
   });
   for (const s of meta.sensors) {
     const L = lines[s.id] || { data: [], step: 0 };
@@ -361,6 +374,9 @@ function applyData() {
   chart.setOption({ series: updates });
   fitY();
 }
+
+// whether to draw the reported values under the de-quantized line (only raw rows carry them)
+const showReported = (L) => smoothing === "both" && L.step === 0;
 
 // fit the temperature axis to what's visible (dataZoom with filterMode "none" doesn't)
 function fitY() {
@@ -371,7 +387,8 @@ function fitY() {
     if (selected[label(sen)] === false) continue;
     for (const r of lines[sen.id]?.data || []) {
       if (r[0] < s || r[0] > e) continue;
-      for (const v of [r[1], sen.kind === "thermostat" ? r[2] : null]) {
+      const th = sen.kind === "thermostat";
+      for (const v of [r[1], th ? r[2] : null, th && showReported(lines[sen.id]) ? r[4] : null]) {
         if (v == null) continue;
         if (v < lo) lo = v;
         if (v > hi) hi = v;
@@ -513,7 +530,8 @@ function rowsAt(id, step) {
   const key = `${id}|${step}`;
   if (aggMemo.has(key)) return aggMemo.get(key);
   if (step === 0) {
-    const fitted = dequantize(raw[id] || [], quantumOf(id), sensorGap(id));
+    const q = smoothing === "raw" ? 0 : quantumOf(id);
+    const fitted = dequantize(raw[id] || [], q, sensorGap(id));
     aggMemo.set(key, fitted);
     return fitted;
   }
@@ -679,7 +697,19 @@ setInterval(async () => {
   }
 }, REFRESH_MS);
 
-document.querySelectorAll("header button").forEach((b) =>
+function setSmoothing(mode) {
+  smoothing = mode;
+  localStorage.setItem("smoothing", mode);
+  document.querySelectorAll("[data-smoothing]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.smoothing === mode));
+  if (!chart) return;
+  // drop fitted rows and the averages made from them (the step sizes are kept, they don't depend on it)
+  for (const key of [...aggMemo.keys()]) if (!key.endsWith("|q")) aggMemo.delete(key);
+  load(true);
+}
+document.querySelectorAll("[data-smoothing]").forEach((b) => b.addEventListener("click", () => setSmoothing(b.dataset.smoothing)));
+setSmoothing(smoothing);
+
+document.querySelectorAll("header button[data-span]").forEach((b) =>
   b.addEventListener("click", () => chart && zoomTo(b.dataset.span === "all" ? "all" : Number(b.dataset.span))),
 );
 window.addEventListener("resize", () => chart?.resize());

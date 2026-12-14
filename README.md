@@ -74,6 +74,9 @@ value still rounds to the reported one, and a staircase of levels is drawn as a 
 The step is detected from the data: the coarsest of 1, 0.5, 0.25, 0.2 and 0.1 that every reading is a
 multiple of. The tooltip shows the reported value next to the drawn one. The outside temperature is drawn
 as reported.
+The smooth / raw / both buttons switch this (remembered in localStorage): smooth is the default, raw draws
+the readings as reported, and both draws the smooth line over a thin step line of the reported values
+(while readings are shown one by one; averages are always of the smooth or the raw values).
 Deleted rows don't propagate: after deleting data, open the page once with `?resync` to download everything again.
 
 Display names and colors:

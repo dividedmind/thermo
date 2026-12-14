@@ -33,6 +33,8 @@
   header button { font: inherit; font-size: 0.85rem; color: var(--text-primary); background: none;
                   border: 1px solid var(--grid); border-radius: 6px; padding: 0.15rem 0.6rem; cursor: pointer; }
   header button:hover { border-color: var(--text-secondary); }
+  header button[aria-pressed="true"] { border-color: var(--text-secondary); background: var(--grid); }
+  .group { display: inline-flex; gap: 0.25rem; margin-left: 0.75rem; }
   #status { color: var(--text-secondary); font-size: 0.85rem; min-width: 8rem; text-align: right; }
   #chart { flex: 1; min-height: 320px; }
   #empty { margin: 2rem 1rem; color: var(--text-secondary); }
@@ -47,6 +49,11 @@
   <button data-span="2592000">30 d</button>
   <button data-span="31536000">1 y</button>
   <button data-span="all">all</button>
+  <span class="group" role="group" aria-label="Smoothing of thermostat readings">
+    <button data-smoothing="smooth" title="De-quantized: the shortest line through each reading's 0.5 °C bucket">smooth</button>
+    <button data-smoothing="raw" title="As reported">raw</button>
+    <button data-smoothing="both" title="Smooth, with the reported values under it">both</button>
+  </span>
   <span id="status"></span>
 </header>
 <div id="chart"></div>
