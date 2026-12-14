@@ -71,6 +71,22 @@ function stepLineData(rows, col, gap) {
   return out;
 }
 
+// The set temperature: flat segments only, without the risers between them. A setting holds from its
+// reading to the next one, and the line breaks where it changes and at gaps, like lineData.
+function setLineData(rows, col, gap) {
+  const out = [];
+  let prev = null;
+  for (const r of rows) {
+    if (prev !== null) {
+      if (r[0] - prev[0] > gap) out.push([prev[0] * 1000, null]);
+      else if (r[col] !== prev[col]) out.push([r[0] * 1000, prev[col]], [r[0] * 1000, null]);
+    }
+    out.push([r[0] * 1000, r[col]]);
+    prev = r;
+  }
+  return out;
+}
+
 // heating lane rectangles: [startMs, endMs, laneIndex, opacity]
 function laneData(rows, lane, gap, step) {
   const out = [];
@@ -78,11 +94,15 @@ function laneData(rows, lane, gap, step) {
     for (const r of rows) if (r[3] > 0) out.push([r[0] * 1000, (r[0] + step) * 1000, lane, 0.15 + 0.85 * r[3]]);
     return out;
   }
-  // a raw reading's heating state holds until the next reading, unless that's past the gap
+  // A raw reading's heating state holds until the next reading. The last reading before a break (or before
+  // the end of the data) stops the bar, like the lines; only the newest reading, if it is recent, holds
+  // up to now.
+  const now = Date.now() / 1000;
   for (let i = 0; i < rows.length; i++) {
     if (rows[i][3] !== 1) continue;
     const t = rows[i][0];
-    const end = i + 1 < rows.length ? Math.min(rows[i + 1][0], t + gap) : t + gap / 4;
+    const next = i + 1 < rows.length ? rows[i + 1][0] : now;
+    const end = next - t <= gap ? next : t;
     const last = out[out.length - 1];
     if (last && last[1] === t * 1000) last[1] = end * 1000;
     else out.push([t * 1000, end * 1000, lane, 1]);
@@ -259,7 +279,7 @@ function buildOption() {
       lineStyle: { width: 1, color, opacity: 0.55 }, itemStyle: { color }, emphasis: { disabled: true }, data: [],
     });
     series.push({
-      id: `s:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, step: "end",
+      id: `s:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, // segments: see setLineData
       showSymbol: false, connectNulls: false,
       lineStyle: { width: 1.5, type: "dashed", color }, itemStyle: { color }, emphasis: { disabled: true }, data: [],
     });
@@ -383,7 +403,7 @@ function applyData() {
   thermostats.forEach((s, lane) => {
     const L = lines[s.id] || { data: [], step: 0 };
     const gap = gapFor(s, L.step);
-    updates.push({ id: `s:${s.id}`, data: lineData(L.data, 2, gap) });
+    updates.push({ id: `s:${s.id}`, data: setLineData(L.data, 2, gap) });
     updates.push({ id: `h:${s.id}`, data: laneData(L.data, lane, gap, L.step) });
     updates.push({ id: `r:${s.id}`, data: showReported(L) ? stepLineData(L.data, 4, gap) : [] });
   });
