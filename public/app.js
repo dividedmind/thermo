@@ -51,6 +51,26 @@ function lineData(rows, col, gap) {
   return out;
 }
 
+// Like lineData, but as a step line that changes value halfway between readings. The steps are built here
+// because ECharts' own step: "middle" also steps halfway between the null at a break and the next reading,
+// drawing that reading's value back into the gap.
+function stepLineData(rows, col, gap) {
+  const out = [];
+  let prev = null;
+  for (const r of rows) {
+    if (prev !== null) {
+      if (r[0] - prev[0] > gap) out.push([prev[0] * 1000, null]);
+      else {
+        const mid = ((prev[0] + r[0]) / 2) * 1000;
+        out.push([mid, prev[col]], [mid, r[col]]);
+      }
+    }
+    out.push([r[0] * 1000, r[col]]);
+    prev = r;
+  }
+  return out;
+}
+
 // heating lane rectangles: [startMs, endMs, laneIndex, opacity]
 function laneData(rows, lane, gap, step) {
   const out = [];
@@ -234,7 +254,7 @@ function buildOption() {
     if (s.kind !== "thermostat") continue;
     series.push({
       // the readings as reported, under the de-quantized line (smoothing "both", raw resolution only)
-      id: `r:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, step: "middle",
+      id: `r:${s.id}`, name: label(s), type: "line", xAxisIndex: 0, yAxisIndex: 0, // steps: see stepLineData
       showSymbol: false, connectNulls: false, silent: true, z: 1,
       lineStyle: { width: 1, color, opacity: 0.55 }, itemStyle: { color }, emphasis: { disabled: true }, data: [],
     });
@@ -365,7 +385,7 @@ function applyData() {
     const gap = gapFor(s, L.step);
     updates.push({ id: `s:${s.id}`, data: lineData(L.data, 2, gap) });
     updates.push({ id: `h:${s.id}`, data: laneData(L.data, lane, gap, L.step) });
-    updates.push({ id: `r:${s.id}`, data: showReported(L) ? lineData(L.data, 4, gap) : [] });
+    updates.push({ id: `r:${s.id}`, data: showReported(L) ? stepLineData(L.data, 4, gap) : [] });
   });
   for (const s of meta.sensors) {
     const L = lines[s.id] || { data: [], step: 0 };
